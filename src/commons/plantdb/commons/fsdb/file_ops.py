@@ -1056,3 +1056,64 @@ def _store_scan(scan: 'Scan') -> None:
         json.dump(structure, f, sort_keys=True, indent=4, separators=(',', ': '))
     logger.debug(f"The `files.json` file for scan '{scan.id}' has been updated!")
     return
+
+
+def _rebuild_scan_files_json(scan_path: 'Path | str', extra_dirs: list[str] = ['configs']) -> Path:
+    """Rebuild a scan's ``files.json`` manifest from its on-disk fileset directories.
+
+    Used to recover a scan whose ``files.json`` is missing, empty or corrupt, while its
+    fileset directories still hold the actual data. Each non-``metadata``/``extra``/hidden
+    sub-directory of the scan is treated as a fileset, and each flat file inside it is
+    registered as ``{"id": <stem>, "file": <name>}``.
+
+    Parameters
+    ----------
+    scan_path : str or pathlib.Path
+        The path to the scan directory whose ``files.json`` should be rebuilt.
+    extra_dirs : list of str
+        Sub-directory names that are not filesets (e.g. ``metadata``) and should be skipped.
+
+    Returns
+    -------
+    pathlib.Path
+        The path to the (re)written ``files.json``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``scan_path`` is not a directory.
+
+    See Also
+    --------
+    plantdb.commons.fsdb.file_ops._store_scan
+    """
+    import json
+
+    scan_path = Path(scan_path)
+    if not scan_path.is_dir():
+        raise FileNotFoundError(f"Not a directory: '{scan_path}'")
+
+    files_json = scan_path / "files.json"
+    if files_json.is_file():
+        # Keep a backup of the previous manifest before overwriting it.
+        backup_file(files_json)
+
+    filesets = []
+    for fs_dir in scan_path.iterdir():
+        if not fs_dir.is_dir() or fs_dir.name.startswith('.'):
+            continue  # only consider plain fileset directories
+        if fs_dir.name in {'metadata', *extra_dirs}:
+            continue  # skip the metadata dir and any declared "extra" dir
+        files = []
+        for f in fs_dir.iterdir():
+            if f.is_file():
+                files.append({"id": f.stem, "file": f.name})
+        files.sort(key=lambda f: f["id"])
+        filesets.append({"id": fs_dir.name, "files": files})
+    filesets.sort(key=lambda fs: fs["id"])
+
+    structure = {"filesets": filesets}
+    with files_json.open(mode="w") as f:
+        json.dump(structure, f, sort_keys=True, indent=4, separators=(',', ': '))
+    logger.info(f"Rebuilt `files.json` for scan '{scan_path.name}' from {len(filesets)} fileset directories.")
+    return files_json

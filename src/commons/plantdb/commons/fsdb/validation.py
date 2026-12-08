@@ -167,17 +167,84 @@ def _is_fsdb(path, validate_json_fileset=False, extra_dirs: list[str] = ['config
                 if child_dir.name in extra_dirs:
                     continue
                 if not _is_scan_dataset(child_dir, validate_json_fileset):
-                    bad_dir.append(str(child_dir))
+                    bad_dir.append((child_dir, _scan_dataset_issues(child_dir, validate_json_fileset)))
         else:
             if not _is_scan_dataset(scan_dir, validate_json_fileset):
-                bad_dir.append(str(scan_dir))
+                bad_dir.append((scan_dir, _scan_dataset_issues(scan_dir, validate_json_fileset)))
 
     if len(bad_dir) > 0:
         logger.warning(f"Found {len(bad_dir)} bad scan directories in FSDB database at: {path}")
-        logger.info(f"{', '.join(bad_dir)}")  # list the bad scans
-        logger.info("Use the `fsdb_healthcheck` CLI script to fix this.")
+        # Report the specific reason(s) for each bad scan to make debugging explicit.
+        for bad_scan, reasons in bad_dir:
+            logger.warning(f"Bad scan directory: {bad_scan}")
+            for reason in reasons:
+                logger.warning(f"  - {reason}")
+        logger.info("Use the `fsdb_healthcheck` CLI script to diagnose and fix this.")
 
     return not bad_dir
+
+
+def _scan_dataset_issues(scan_path, validate_json_fileset=False) -> list[str]:
+    """Return a list of human-readable reasons why the given path is not a valid FSDB scan dataset.
+
+    An empty list means the path is a valid scan dataset. Each non-empty element describes a
+    distinct structural problem (e.g. a missing `metadata` directory, an empty or unparsable
+    `files.json`, a missing `filesets` key, or a broken fileset).
+
+    Parameters
+    ----------
+    scan_path : str or pathlib.Path
+        A path to test as a valid FSDB scan dataset.
+    validate_json_fileset : bool
+        A boolean flag to enable the validation of the filesets defined in the scan's `files.json`.
+
+    Returns
+    -------
+    list of str
+        A list of reasons why the scan dataset is invalid; empty if it is valid.
+
+    See Also
+    --------
+    plantdb.commons.fsdb.validation._is_scan_dataset
+    """
+    import json
+
+    scan_path = Path(scan_path)
+    issues = []
+
+    # Check for required subdirectories
+    metadata_dir = scan_path / "metadata"
+    if not metadata_dir.is_dir():
+        issues.append(f"Missing required 'metadata' directory in '{scan_path.name}'.")
+
+    # Check if scan directory contains `files.json`
+    files_json_path = scan_path / "files.json"
+    if not files_json_path.is_file():
+        issues.append(f"Missing required `files.json` in '{scan_path.name}'.")
+    elif files_json_path.stat().st_size == 0:
+        # Empty file: `json.load` would raise a confusing "Expecting value" error.
+        issues.append(f"`files.json` in '{scan_path.name}' is empty (0 bytes).")
+    else:
+        # Try to parse files.json to ensure it's valid
+        try:
+            with open(files_json_path, 'r') as f:
+                files_data = json.load(f)
+        except (json.JSONDecodeError, IOError) as e:
+            # If files.json is not valid JSON or cannot be read, report the parse error to help debugging.
+            issues.append(f"Could not load `files.json` from '{scan_path.name}': {e}")
+        else:
+            # Check if files.json has the expected structure
+            if "filesets" not in files_data:
+                issues.append(f"Missing required 'filesets' entry in `files.json` for '{scan_path.name}'.")
+
+            if validate_json_fileset:
+                for fs in files_data.get("filesets", []):
+                    # Log any fileset-level problem for visibility, but do NOT flip the
+                    # boolean result: this preserves the historical contract of
+                    # `_is_scan_dataset(validate_json_fileset=True)`.
+                    _is_valid_fileset(scan_path, fs["id"], fs['files'])
+
+    return issues
 
 
 def _is_scan_dataset(scan_path, validate_json_fileset=False) -> bool:
@@ -194,41 +261,15 @@ def _is_scan_dataset(scan_path, validate_json_fileset=False) -> bool:
     -------
     bool
         ``True`` if the path is an FSDB scan dataset, else ``False``.
+
+    See Also
+    --------
+    plantdb.commons.fsdb.validation._scan_dataset_issues
     """
-    import json
-
-    # Check for required subdirectories
-    metadata_dir = scan_path / "metadata"
-    if not metadata_dir.is_dir():
-        logger.error(f"Missing required 'metadata' directory for '{scan_path.name}'.'")
-        return False
-
-    # Check if scan directory contains `files.json`
-    files_json_path = scan_path / "files.json"
-    if not files_json_path.is_file():
-        logger.error(f"Missing required `files.json` in '{scan_path.name}'.'")
-        return False
-
-    # Try to parse files.json to ensure it's valid
-    try:
-        with open(files_json_path, 'r') as f:
-            files_data = json.load(f)
-    except (json.JSONDecodeError, IOError):
-        # If files.json is not valid JSON or cannot be read, continue to next scan
-        logger.error(f"Could not load required `files.json` from '{scan_path.name}'.'")
-        return False
-
-    # Check if files.json has the expected structure
-    if "filesets" not in files_data:
-        logger.error(f"Missing required 'filesets' entry in `files.json` for '{scan_path.name}'.'")
-        return False
-
-    if validate_json_fileset:
-        for fs in files_data["filesets"]:
-            _is_valid_fileset(scan_path, fs["id"], fs['files'])
-
-    # If we reach here, we have a valid scan dataset structure
-    return True
+    issues = _scan_dataset_issues(scan_path, validate_json_fileset)
+    for issue in issues:
+        logger.error(issue)
+    return not issues
 
 
 def _is_valid_fileset(scan_path, fileset_id, fs_info) -> bool:

@@ -13,6 +13,8 @@ from plantdb.commons.fsdb.validation import _is_safe_to_delete
 from plantdb.commons.fsdb.validation import _is_scan_dataset
 from plantdb.commons.fsdb.validation import _is_valid_fileset
 from plantdb.commons.fsdb.validation import _is_valid_id
+from plantdb.commons.fsdb.validation import _scan_dataset_issues
+from plantdb.commons.fsdb.file_ops import _rebuild_scan_files_json
 from plantdb.commons.test_database import dummy_db
 from plantdb.commons.test_database import setup_empty_database
 
@@ -165,7 +167,7 @@ def test_is_scan_dataset_invalid_json(db_with_scan, caplog):
     files_json = scan.path() / "files.json"
     files_json.write_text("not a json")
     assert _is_scan_dataset(scan.path()) is False
-    assert any("Could not load required `files.json`" in rec.message for rec in caplog.records)
+    assert any("Could not load `files.json`" in rec.message for rec in caplog.records)
 
 
 def test_is_scan_dataset_missing_filesets_key(db_with_scan, caplog):
@@ -201,6 +203,115 @@ def test_is_scan_dataset_invalid_fileset_json(db_with_fileset, caplog):
     # but it logs an error. We assert True and verify the error log.
     assert _is_scan_dataset(scan.path(), validate_json_fileset=True) is True
     assert any("Missing fileset" in rec.message for rec in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# _scan_dataset_issues tests
+# ---------------------------------------------------------------------------
+
+def test_scan_dataset_issues_empty_db(empty_db_path):
+    # An empty FSDB (no scan dirs) has no scan-level issues at the DB level; the
+    # helper is scan-scoped so it should return issues for a non-scan directory.
+    # Here we simply assert the helper runs and returns a list.
+    assert isinstance(_scan_dataset_issues(empty_db_path), list)
+
+
+def test_scan_dataset_issues_missing_metadata(db_with_scan):
+    scan = db_with_scan.get_scan("myscan_001")
+    metadata = scan.path() / "metadata"
+    for p in metadata.rglob("*"):
+        p.unlink()
+    metadata.rmdir()
+    issues = _scan_dataset_issues(scan.path())
+    assert any("metadata" in issue for issue in issues)
+
+
+def test_scan_dataset_issues_missing_files_json(db_with_scan):
+    scan = db_with_scan.get_scan("myscan_001")
+    files_json = scan.path() / "files.json"
+    files_json.unlink()
+    issues = _scan_dataset_issues(scan.path())
+    assert any("files.json" in issue for issue in issues)
+
+
+def test_scan_dataset_issues_empty_files_json(db_with_scan):
+    """An empty (0-byte) files.json must be reported explicitly, not as a parse error."""
+    scan = db_with_scan.get_scan("myscan_001")
+    files_json = scan.path() / "files.json"
+    files_json.write_text("")  # 0 bytes
+    issues = _scan_dataset_issues(scan.path())
+    assert any("empty (0 bytes)" in issue for issue in issues)
+    # It must be reported as invalid
+    assert _is_scan_dataset(scan.path()) is False
+
+
+def test_scan_dataset_issues_invalid_json_with_error(db_with_scan):
+    """Invalid JSON should carry the underlying parse error to aid debugging."""
+    scan = db_with_scan.get_scan("myscan_001")
+    files_json = scan.path() / "files.json"
+    files_json.write_text("not a json")
+    issues = _scan_dataset_issues(scan.path())
+    assert any("Could not load `files.json`" in issue for issue in issues)
+    assert any("Expecting value" in issue for issue in issues)
+
+
+def test_scan_dataset_issues_missing_filesets_key(db_with_scan):
+    scan = db_with_scan.get_scan("myscan_001")
+    files_json = scan.path() / "files.json"
+    files_json.write_text(json.dumps({"no_filesets": []}))
+    issues = _scan_dataset_issues(scan.path())
+    assert any("filesets" in issue for issue in issues)
+
+
+def test_scan_dataset_issues_valid_scan(db_with_scan):
+    scan = db_with_scan.get_scan("myscan_001")
+    assert _scan_dataset_issues(scan.path()) == []
+
+
+# ---------------------------------------------------------------------------
+# _rebuild_scan_files_json tests
+# ---------------------------------------------------------------------------
+
+def test_rebuild_scan_files_json_from_dirs(db_with_scan, tmp_path):
+    """Rebuilding files.json from on-disk fileset directories registers flat files."""
+    scan = db_with_scan.get_scan("myscan_001")
+    # Remove the existing manifest to simulate a corrupt/missing one.
+    files_json = scan.path() / "files.json"
+    files_json.unlink()
+
+    # Create a real fileset directory with flat files on disk.
+    fs_dir = scan.path() / "raw_fs"
+    fs_dir.mkdir()
+    (fs_dir / "a_rgb.jpg").write_text("x")
+    (fs_dir / "b_rgb.png").write_text("x")
+
+    new_files_json = _rebuild_scan_files_json(scan.path())
+    assert new_files_json == scan.path() / "files.json"
+    data = json.loads(new_files_json.read_text())
+    ids = {fs["id"] for fs in data["filesets"]}
+    assert "raw_fs" in ids
+    raw = next(fs for fs in data["filesets"] if fs["id"] == "raw_fs")
+    assert {f["file"] for f in raw["files"]} == {"a_rgb.jpg", "b_rgb.png"}
+
+
+def test_rebuild_scan_files_json_skips_metadata(db_with_scan):
+    """metadata directory must not be treated as a fileset during rebuild."""
+    scan = db_with_scan.get_scan("myscan_001")
+    data = json.loads(_rebuild_scan_files_json(scan.path()).read_text())
+    ids = {fs["id"] for fs in data["filesets"]}
+    assert "metadata" not in ids
+
+
+def test_rebuild_scan_files_json_backs_up_existing(db_with_scan, tmp_path):
+    """An existing files.json is backed up before being overwritten."""
+    scan = db_with_scan.get_scan("myscan_001")
+    files_json = scan.path() / "files.json"
+    original = files_json.read_text()
+    _rebuild_scan_files_json(scan.path())
+    # The original content must still be recoverable from a backup file.
+    backups = [p for p in scan.path().glob("files_*.json")]
+    assert backups, "Expected a timestamped backup of the original files.json"
+    assert any(Path(b).read_text() == original for b in backups)
 
 
 # ---------------------------------------------------------------------------

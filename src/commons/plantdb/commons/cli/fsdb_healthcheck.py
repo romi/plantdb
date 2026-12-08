@@ -51,7 +51,9 @@ from plantdb.commons.fsdb.path_helpers import MARKER_FILE_NAME
 from plantdb.commons.fsdb.path_helpers import TIMELAPSE_MARKER_FILE_NAME
 from plantdb.commons.fsdb.exceptions import NotAnFSDBError
 from plantdb.commons.fsdb.file_ops import _load_scan
+from plantdb.commons.fsdb.file_ops import _rebuild_scan_files_json
 from plantdb.commons.fsdb.validation import _is_scan_dataset
+from plantdb.commons.fsdb.validation import _scan_dataset_issues
 from plantdb.commons.utils import yes_no_abort_choice
 
 
@@ -59,15 +61,18 @@ from plantdb.commons.utils import yes_no_abort_choice
 @click.argument('db_path', type=click.Path(exists=True))
 @optgroup.group("Fix", cls=OptionGroup)
 @optgroup.option('--fix', is_flag=True,
-                 help="Fix all errors by removing missing references and importing extra local files.")
+                 help="Fix all fixable errors (missing references, corrupt `files.json`).")
 @optgroup.option('--fix-missing', is_flag=True,
                  help="Remove missing references from each scan’s `files.json`.")
+@optgroup.option('--fix-manifest', is_flag=True,
+                 help="Rebuild a scan’s `files.json` from its on-disk fileset directories "
+                      "when it is missing, empty or corrupt (but the data is intact).")
 @optgroup.option('--fix-extra', is_flag=True,
                  help="Import extra local files that are missing from the fileset.")
 @optgroup.group("Logging", cls=OptionGroup)
 @optgroup.option('--log-level', 'log_level', type=click.Choice(LOG_LEVELS), default=DEFAULT_LOG_LEVEL,
                  help="Level of message logging.", show_default=True)
-def main(db_path, fix, fix_missing, fix_extra, log_level):
+def main(db_path, fix, fix_missing, fix_manifest, fix_extra, log_level):
     """Perform a sanity check of the given local File System DataBase (FSDB).
 
     This command performs health checks on the FSDB, identifying and optionally fixing
@@ -96,9 +101,10 @@ def main(db_path, fix, fix_missing, fix_extra, log_level):
         logger.warning(f"The FSDB at '{db_path}' is empty.")
         exit(0)  # Still valid as an empty FSDB
 
-    # If --fix flag is set, enable missing‑reference fixing (extra fixing not yet implemented)
+    # If --fix flag is set, enable missing‑reference and manifest fixing (extra fixing not yet implemented)
     if fix:
         fix_missing = True
+        fix_manifest = True
         # fix_extra = True  # TODO: write the method first!
 
     # Instantiate FSDB object without authentication
@@ -108,6 +114,10 @@ def main(db_path, fix, fix_missing, fix_extra, log_level):
     if fix_missing:
         logger.info("Removing missing reference from each scan's 'files.json'...")
         fix_missing_scans_reference(db, scan_dirs, logger)
+
+    if fix_manifest:
+        logger.info("Rebuilding 'files.json' manifests for scans with a corrupt/empty manifest...")
+        fix_bad_scan_manifests(db, scan_dirs, logger)
 
     if fix_extra:
         # logger.info("Importing new fileset references to 'files.json'...")
@@ -145,8 +155,9 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
     plantdb.commons.fsdb.file_ops._load_scan
     send2trash.send2trash
     """
-    # Track scans with structural problems
-    bad_dir = []
+    # Track scans with structural problems, split into recoverable (corrupt manifest,
+    # but data dirs intact) vs genuinely broken (candidate for removal).
+    bad_dir = []          # genuinely broken scans -> may be removed
     total_scans = 0
     for entry_path in scan_dirs:
         if (entry_path / TIMELAPSE_MARKER_FILE_NAME).is_file():
@@ -155,14 +166,18 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
             for child_path in child_dirs:
                 total_scans += 1
                 if not _is_scan_dataset(child_path, validate_json_fileset=False):
-                    bad_dir.append(child_path)
+                    report_scan_problems(child_path)
+                    if not is_recoverable_scan(child_path):
+                        bad_dir.append(child_path)
                 scan_id = child_path.name
                 _ = _load_scan(db, scan_id, updates_files_json=True)
         else:
             total_scans += 1
             # Validate scan folder structure (skip JSON fileset validation for now)
             if not _is_scan_dataset(entry_path, validate_json_fileset=False):
-                bad_dir.append(entry_path)  # mark for possible removal
+                report_scan_problems(entry_path)
+                if not is_recoverable_scan(entry_path):
+                    bad_dir.append(entry_path)  # mark for possible removal
             scan_id = entry_path.name
             _ = _load_scan(db, scan_id, updates_files_json=True)  # load scan; updates files.json if needed
 
@@ -207,6 +222,84 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
             logger.info("Done.")
     else:
         logger.info(f"All {total_scans} scans are healthy!")
+
+
+def report_scan_problems(scan_path: Path, logger: Logger = logger) -> None:
+    """Log the specific reason(s) why a scan directory failed validation.
+
+    Parameters
+    ----------
+    scan_path : pathlib.Path
+        The path to the scan directory to report on.
+    logger : logging.Logger
+        The logger instance used to emit the messages.
+    """
+    issues = _scan_dataset_issues(scan_path, validate_json_fileset=False)
+    logger.warning(f"Bad scan directory: {scan_path}")
+    for reason in issues:
+        logger.warning(f"  - {reason}")
+
+
+def is_recoverable_scan(scan_path: Path) -> bool:
+    """Whether a scan failing validation is recoverable via ``files.json`` rebuild.
+
+    A scan is considered recoverable when its ``metadata`` directory exists and it has at
+    least one fileset directory on disk, meaning the underlying data is intact and only the
+    ``files.json`` manifest is missing/empty/corrupt. Such scans should be repaired with
+    ``--fix-manifest`` rather than removed.
+
+    Parameters
+    ----------
+    scan_path : pathlib.Path
+        The path to the scan directory to inspect.
+
+    Returns
+    -------
+    bool
+        ``True`` if the scan has intact data directories that allow rebuilding ``files.json``.
+    """
+    scan_path = Path(scan_path)
+    if not (scan_path / "metadata").is_dir():
+        return False  # no metadata => not recoverable via manifest rebuild
+    for entry in scan_path.iterdir():
+        if entry.is_dir() and not entry.name.startswith('.') and entry.name != 'metadata':
+            if entry.name != 'configs':
+                return True  # found at least one real fileset directory
+    return False
+
+
+def fix_bad_scan_manifests(db: FSDB, scan_dirs: list[Path], logger: Logger):
+    """Rebuild the ``files.json`` manifest of scans whose manifest is corrupt/empty but data is intact.
+
+    Parameters
+    ----------
+    db : plantdb.commons.fsdb.core.FSDB
+        An already‑initialized ``FSDB`` object representing the target file‑system database.
+    scan_dirs : list[Path]
+        A list of paths, each pointing to a scan directory inside the FSDB.
+    logger : Logger
+        A ``Logger`` instance used for informational and warning messages throughout the process.
+
+    See Also
+    --------
+    plantdb.commons.fsdb.file_ops._rebuild_scan_files_json
+    """
+    for entry_path in scan_dirs:
+        if (entry_path / TIMELAPSE_MARKER_FILE_NAME).is_file():
+            # Timelapse container
+            child_dirs = [c for c in entry_path.iterdir() if c.is_dir() and not c.name.startswith('.')]
+            for child_path in child_dirs:
+                if not _is_scan_dataset(child_path, validate_json_fileset=False) and is_recoverable_scan(child_path):
+                    logger.info(f"Rebuilding manifest for scan '{child_path.name}'...")
+                    _rebuild_scan_files_json(child_path)
+        else:
+            if not _is_scan_dataset(entry_path, validate_json_fileset=False) and is_recoverable_scan(entry_path):
+                logger.info(f"Rebuilding manifest for scan '{entry_path.name}'...")
+                _rebuild_scan_files_json(entry_path)
+
+
+if __name__ == '__main__':
+    main()
 
 
 if __name__ == '__main__':
