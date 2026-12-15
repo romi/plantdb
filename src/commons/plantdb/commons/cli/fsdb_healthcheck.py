@@ -158,6 +158,7 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
     # Track scans with structural problems, split into recoverable (corrupt manifest,
     # but data dirs intact) vs genuinely broken (candidate for removal).
     bad_dir = []          # genuinely broken scans -> may be removed
+    recoverable_dir = []  # corrupt manifest but data intact -> repairable via --fix-manifest
     total_scans = 0
     for entry_path in scan_dirs:
         if (entry_path / TIMELAPSE_MARKER_FILE_NAME).is_file():
@@ -167,7 +168,9 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
                 total_scans += 1
                 if not _is_scan_dataset(child_path, validate_json_fileset=False):
                     report_scan_problems(child_path)
-                    if not is_recoverable_scan(child_path):
+                    if is_recoverable_scan(child_path):
+                        recoverable_dir.append(child_path)
+                    else:
                         bad_dir.append(child_path)
                 scan_id = child_path.name
                 _ = _load_scan(db, scan_id, updates_files_json=True)
@@ -176,7 +179,9 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
             # Validate scan folder structure (skip JSON fileset validation for now)
             if not _is_scan_dataset(entry_path, validate_json_fileset=False):
                 report_scan_problems(entry_path)
-                if not is_recoverable_scan(entry_path):
+                if is_recoverable_scan(entry_path):
+                    recoverable_dir.append(entry_path)
+                else:
                     bad_dir.append(entry_path)  # mark for possible removal
             scan_id = entry_path.name
             _ = _load_scan(db, scan_id, updates_files_json=True)  # load scan; updates files.json if needed
@@ -220,6 +225,13 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
             for scan_name in bad_dir:
                 send2trash(scan_name)  # move to OS trash
             logger.info("Done.")
+    elif recoverable_dir:
+        # No scan is being removed, but some scans could not be fully validated: report
+        # them so the "healthy" summary is not misleading when --fix-manifest was not run.
+        n_rec = len(recoverable_dir)
+        logger.info(f"Found {n_rec} scan{'' if n_rec == 1 else 's'} with a corrupt/empty `files.json` "
+                    f"but intact data: {', '.join([scan.name for scan in recoverable_dir])}.")
+        logger.info("Re-run with --fix-manifest (or --fix) to rebuild their manifests.")
     else:
         logger.info(f"All {total_scans} scans are healthy!")
 
@@ -296,10 +308,6 @@ def fix_bad_scan_manifests(db: FSDB, scan_dirs: list[Path], logger: Logger):
             if not _is_scan_dataset(entry_path, validate_json_fileset=False) and is_recoverable_scan(entry_path):
                 logger.info(f"Rebuilding manifest for scan '{entry_path.name}'...")
                 _rebuild_scan_files_json(entry_path)
-
-
-if __name__ == '__main__':
-    main()
 
 
 if __name__ == '__main__':
