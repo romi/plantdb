@@ -114,9 +114,8 @@ def main(db_path, fix, fix_missing, fix_manifest, fix_extra, log_level):
 
     if fix_missing:
         logger.info("Removing missing reference from each scan's 'files.json'...")
-        fix_missing_scans_reference(db, scan_dirs, logger)
-
-    if fix_manifest:
+        fix_missing_scans_reference(db, scan_dirs, logger, rebuild_manifests=fix_manifest)
+    elif fix_manifest:
         logger.info("Rebuilding 'files.json' manifests for scans with a corrupt/empty manifest...")
         fix_bad_scan_manifests(db, scan_dirs, logger)
 
@@ -125,7 +124,23 @@ def main(db_path, fix, fix_missing, fix_manifest, fix_extra, log_level):
         raise NotImplementedError
 
 
-def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger):
+def _scan_paths(scan_dirs: list[Path]) -> list[Path]:
+    """Flatten ``scan_dirs`` into the actual scan directory paths.
+
+    A directory holding a ``TIMELAPSE_MARKER_FILE_NAME`` is a timelapse container: each of
+    its child directories is a scan. Any other directory is itself a scan. Used by both
+    fix passes so they walk the same set.
+    """
+    scan_paths = []
+    for entry_path in scan_dirs:
+        if (entry_path / TIMELAPSE_MARKER_FILE_NAME).is_file():
+            scan_paths.extend(c for c in entry_path.iterdir() if c.is_dir() and not c.name.startswith('.'))
+        else:
+            scan_paths.append(entry_path)
+    return scan_paths
+
+
+def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger, rebuild_manifests: bool = False):
     """Identify and optionally remove scans with structural problems.
 
     The function walks through each directory in ``scan_dirs`` and validates the expected FSDB scan layout.
@@ -141,6 +156,9 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
         A list path, each pointing to a scan directory inside the FSDB.
     logger : Logger
         A ``Logger`` instance used for informational and warning messages throughout the process.
+    rebuild_manifests : bool
+        If ``True``, recoverable scans (corrupt/empty manifest but intact data) also have their
+        ``files.json`` rebuilt in this same pass instead of being only reported. Defaults to ``False``.
 
     Notes
     -----
@@ -161,31 +179,20 @@ def fix_missing_scans_reference(db: FSDB, scan_dirs: list[Path], logger: Logger)
     bad_dir = []          # genuinely broken scans -> may be removed
     recoverable_dir = []  # corrupt manifest but data intact -> repairable via --fix-manifest
     total_scans = 0
-    for entry_path in scan_dirs:
-        if (entry_path / TIMELAPSE_MARKER_FILE_NAME).is_file():
-            # Timelapse container
-            child_dirs = [c for c in entry_path.iterdir() if c.is_dir() and not c.name.startswith('.')]
-            for child_path in child_dirs:
-                total_scans += 1
-                if not _is_scan_dataset(child_path, validate_json_fileset=False):
-                    report_scan_problems(child_path)
-                    if is_recoverable_scan(child_path):
-                        recoverable_dir.append(child_path)
-                    else:
-                        bad_dir.append(child_path)
-                scan_id = child_path.name
-                _ = _load_scan(db, scan_id, updates_files_json=True)
-        else:
-            total_scans += 1
-            # Validate scan folder structure (skip JSON fileset validation for now)
-            if not _is_scan_dataset(entry_path, validate_json_fileset=False):
-                report_scan_problems(entry_path)
-                if is_recoverable_scan(entry_path):
-                    recoverable_dir.append(entry_path)
-                else:
-                    bad_dir.append(entry_path)  # mark for possible removal
-            scan_id = entry_path.name
-            _ = _load_scan(db, scan_id, updates_files_json=True)  # load scan; updates files.json if needed
+    for scan_path in _scan_paths(scan_dirs):
+        total_scans += 1
+        # Validate scan folder structure (skip JSON fileset validation for now)
+        if not _is_scan_dataset(scan_path, validate_json_fileset=False):
+            report_scan_problems(scan_path)
+            if is_recoverable_scan(scan_path):
+                recoverable_dir.append(scan_path)
+                if rebuild_manifests:
+                    logger.info(f"Rebuilding manifest for scan '{scan_path.name}'...")
+                    _rebuild_scan_files_json(scan_path)
+            else:
+                bad_dir.append(scan_path)  # mark for possible removal
+        scan_id = scan_path.name
+        _ = _load_scan(db, scan_id, updates_files_json=True)  # load scan; updates files.json if needed
 
     if bad_dir:
         n_bad = len(bad_dir)
@@ -299,18 +306,10 @@ def fix_bad_scan_manifests(db: FSDB, scan_dirs: list[Path], logger: Logger):
     --------
     plantdb.commons.fsdb.file_ops._rebuild_scan_files_json
     """
-    for entry_path in scan_dirs:
-        if (entry_path / TIMELAPSE_MARKER_FILE_NAME).is_file():
-            # Timelapse container
-            child_dirs = [c for c in entry_path.iterdir() if c.is_dir() and not c.name.startswith('.')]
-            for child_path in child_dirs:
-                if not _is_scan_dataset(child_path, validate_json_fileset=False) and is_recoverable_scan(child_path):
-                    logger.info(f"Rebuilding manifest for scan '{child_path.name}'...")
-                    _rebuild_scan_files_json(child_path)
-        else:
-            if not _is_scan_dataset(entry_path, validate_json_fileset=False) and is_recoverable_scan(entry_path):
-                logger.info(f"Rebuilding manifest for scan '{entry_path.name}'...")
-                _rebuild_scan_files_json(entry_path)
+    for scan_path in _scan_paths(scan_dirs):
+        if not _is_scan_dataset(scan_path, validate_json_fileset=False) and is_recoverable_scan(scan_path):
+            logger.info(f"Rebuilding manifest for scan '{scan_path.name}'...")
+            _rebuild_scan_files_json(scan_path)
 
 
 if __name__ == '__main__':
