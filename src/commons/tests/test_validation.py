@@ -199,10 +199,24 @@ def test_is_scan_dataset_invalid_fileset_json(db_with_fileset, caplog):
     # Introduce an invalid fileset id (directory missing)
     data["filesets"][0]["id"] = "nonexistent"
     files_json.write_text(json.dumps(data))
-    # The function returns True because it does not propagate the validation result,
-    # but it logs an error. We assert True and verify the error log.
-    assert _is_scan_dataset(scan.path(), validate_json_fileset=True) is True
+    # With fileset validation enabled, a broken fileset now flags the scan as invalid.
+    assert _is_scan_dataset(scan.path(), validate_json_fileset=True) is False
     assert any("Missing fileset" in rec.message for rec in caplog.records)
+    assert any("Broken fileset" in rec.message for rec in caplog.records)
+
+
+def test_scan_dataset_issues_broken_fileset_on_disk(db_with_fileset):
+    # A fileset listed in files.json but missing on disk is surfaced as an issue
+    # only when fileset validation is enabled.
+    scan = db_with_fileset.get_scan("myscan_001")
+    files_json = scan.path() / "files.json"
+    data = json.loads(files_json.read_text())
+    data["filesets"][0]["id"] = "nonexistent"
+    files_json.write_text(json.dumps(data))
+
+    assert _scan_dataset_issues(scan.path(), validate_json_fileset=False) == []
+    issues = _scan_dataset_issues(scan.path(), validate_json_fileset=True)
+    assert any("Broken fileset 'nonexistent'" in issue for issue in issues)
 
 
 # ---------------------------------------------------------------------------

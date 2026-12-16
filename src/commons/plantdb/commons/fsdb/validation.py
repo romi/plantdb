@@ -239,10 +239,11 @@ def _scan_dataset_issues(scan_path, validate_json_fileset=False) -> list[str]:
 
             if validate_json_fileset:
                 for fs in files_data.get("filesets", []):
-                    # Log any fileset-level problem for visibility, but do NOT flip the
-                    # boolean result: this preserves the historical contract of
-                    # `_is_scan_dataset(validate_json_fileset=True)`.
-                    _is_valid_fileset(scan_path, fs["id"], fs['files'])
+                    # Validate each fileset defined in files.json. If one is broken
+                    # (missing dir or missing files), surface it as an issue so the scan
+                    # is flagged invalid and the reason is reported.
+                    if not _is_valid_fileset(scan_path, fs["id"], fs['files']):
+                        issues.append(f"Broken fileset '{fs['id']}' in '{scan_path.name}'.")
 
     return issues
 
