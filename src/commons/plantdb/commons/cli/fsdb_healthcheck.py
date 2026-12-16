@@ -50,6 +50,7 @@ from plantdb.commons.fsdb.core import FSDB
 from plantdb.commons.fsdb.path_helpers import MARKER_FILE_NAME
 from plantdb.commons.fsdb.path_helpers import TIMELAPSE_MARKER_FILE_NAME
 from plantdb.commons.fsdb.exceptions import NotAnFSDBError
+from plantdb.commons.fsdb.file_ops import _is_scan_fileset_dir
 from plantdb.commons.fsdb.file_ops import _load_scan
 from plantdb.commons.fsdb.file_ops import _rebuild_scan_files_json
 from plantdb.commons.fsdb.validation import _is_scan_dataset
@@ -256,9 +257,9 @@ def is_recoverable_scan(scan_path: Path) -> bool:
     """Whether a scan failing validation is recoverable via ``files.json`` rebuild.
 
     A scan is considered recoverable when its ``metadata`` directory exists and it has at
-    least one fileset directory on disk, meaning the underlying data is intact and only the
-    ``files.json`` manifest is missing/empty/corrupt. Such scans should be repaired with
-    ``--fix-manifest`` rather than removed.
+    least one non-empty fileset directory on disk, meaning the underlying data is intact and
+    only the ``files.json`` manifest is missing/empty/corrupt. Such scans should be repaired
+    with ``--fix-manifest`` rather than removed.
 
     Parameters
     ----------
@@ -274,9 +275,11 @@ def is_recoverable_scan(scan_path: Path) -> bool:
     if not (scan_path / "metadata").is_dir():
         return False  # no metadata => not recoverable via manifest rebuild
     for entry in scan_path.iterdir():
-        if entry.is_dir() and not entry.name.startswith('.') and entry.name != 'metadata':
-            if entry.name != 'configs':
-                return True  # found at least one real fileset directory
+        if _is_scan_fileset_dir(entry):
+            # Only a fileset holding at least one file is worth salvaging: the manifest
+            # rebuild registers files, so an empty dir has nothing to save.
+            if any(p.is_file() for p in entry.iterdir()):
+                return True
     return False
 
 
