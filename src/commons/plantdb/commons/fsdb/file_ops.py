@@ -45,6 +45,7 @@ from send2trash import send2trash
 from tqdm import tqdm
 
 from .exceptions import FileNotFoundError
+from .exceptions import ScanNotFoundError
 from .metadata import _load_file_metadata
 from .metadata import _load_fileset_metadata
 from .metadata import _load_metadata
@@ -1056,3 +1057,88 @@ def _store_scan(scan: 'Scan') -> None:
         json.dump(structure, f, sort_keys=True, indent=4, separators=(',', ': '))
     logger.debug(f"The `files.json` file for scan '{scan.id}' has been updated!")
     return
+
+
+def _is_scan_fileset_dir(dir_path: 'Path', extra_dirs: 'list[str]' = []) -> bool:
+    """Whether a scan sub-directory is a fileset (i.e. is indexed by the manifest).
+
+    Hidden directories and ``metadata`` (plus any ``extra_dirs``) are not filesets. This is the
+    single source of truth for which scan sub-directories hold fileset data; both the manifest
+    rebuild and the healthcheck ``is_recoverable_scan`` rely on it so the two cannot drift.
+
+    Parameters
+    ----------
+    dir_path : pathlib.Path
+        The path to the scan sub-directory to test.
+    extra_dirs : list of str
+        Additional sub-directory names that are not filesets (e.g. ``configs``).
+
+    Returns
+    -------
+    bool
+        ``True`` if the directory is a fileset directory.
+    """
+    return (
+        dir_path.is_dir()
+        and not dir_path.name.startswith('.')
+        and dir_path.name not in {'metadata', *extra_dirs}
+    )
+
+
+def _rebuild_scan_files_json(scan_path: 'Path | str', extra_dirs: list[str] = []) -> Path:
+    """Rebuild a scan's ``files.json`` manifest from its on-disk fileset directories.
+
+    Used to recover a scan whose ``files.json`` is missing, empty or corrupt, while its
+    fileset directories still hold the actual data. Each non-``metadata``/``extra``/hidden
+    sub-directory of the scan is treated as a fileset, and each flat file inside it is
+    registered as ``{"id": <stem>, "file": <name>}``.
+
+    Parameters
+    ----------
+    scan_path : str or pathlib.Path
+        The path to the scan directory whose ``files.json`` should be rebuilt.
+    extra_dirs : list of str
+        Sub-directory names that are not filesets (e.g. ``metadata``) and should be skipped.
+
+    Returns
+    -------
+    pathlib.Path
+        The path to the (re)written ``files.json``.
+
+    Raises
+    ------
+    NotADirectoryError
+        If ``scan_path`` is not a directory.
+
+    See Also
+    --------
+    plantdb.commons.fsdb.file_ops._store_scan
+    """
+    import json
+
+    scan_path = Path(scan_path)
+    if not scan_path.is_dir():
+        raise NotADirectoryError(f"Not a directory: '{scan_path}'")
+
+    files_json = scan_path / "files.json"
+    if files_json.is_file():
+        # Keep a backup of the previous manifest before overwriting it.
+        backup_file(files_json)
+
+    filesets = []
+    for fs_dir in scan_path.iterdir():
+        if not _is_scan_fileset_dir(fs_dir, extra_dirs):
+            continue
+        files = []
+        for f in fs_dir.iterdir():
+            if f.is_file():
+                files.append({"id": f.stem, "file": f.name})
+        files.sort(key=lambda f: f["id"])
+        filesets.append({"id": fs_dir.name, "files": files})
+    filesets.sort(key=lambda fs: fs["id"])
+
+    structure = {"filesets": filesets}
+    with files_json.open(mode="w") as f:
+        json.dump(structure, f, sort_keys=True, indent=4, separators=(',', ': '))
+    logger.info(f"Rebuilt `files.json` for scan '{scan_path.name}' from {len(filesets)} fileset directories.")
+    return files_json
