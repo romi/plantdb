@@ -66,8 +66,6 @@ logger = get_logger(os.getenv('ROMI_APP_LOGGER'), log_level=DEFAULT_LOG_LEVEL)
                  help="Username for FSDB login.")
 @optgroup.option('-p', '--password', type=str, default=None,
                  help="Password for FSDB login.")
-@optgroup.option('--no-auth', is_flag=True, default=False,
-                 help="Use a database with automatic 'admin' user log in, for testing purposes only.")
 @optgroup.group("Logging", cls=OptionGroup)
 @optgroup.option(
     "--log-level",
@@ -76,7 +74,7 @@ logger = get_logger(os.getenv('ROMI_APP_LOGGER'), log_level=DEFAULT_LOG_LEVEL)
     show_default=True,
     help="Logging level.",
 )
-def main(scan_path, folder, metadata, user, password, no_auth, log_level):
+def main(scan_path, folder, metadata, user, password, log_level):
     """FSDB Folder Import CLI
 
     A command‑line utility that imports a folder's contents as a ``Fileset`` in a known ``Scan`` dataset, optionally
@@ -89,8 +87,9 @@ def main(scan_path, folder, metadata, user, password, no_auth, log_level):
     logger = get_logger(os.environ.get('ROMI_APP_LOGGER', __name__))
     logger.setLevel(log_level)
 
+    no_auth = os.getenv("ROMI_DB_NOAUTH", "1") != "0"
     if not (no_auth or (user and password)):
-        raise click.UsageError("Requires using either the --no-auth flag or using both --user and --password")
+        raise click.UsageError("Authentication is required, provide both --user and --password.")
 
     # Load metadata if a path is provided
     if metadata is not None:

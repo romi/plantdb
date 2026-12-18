@@ -553,7 +553,7 @@ class NoAuthSessionManager(SessionManager):
 
     def __init__(self, session_timeout: int = 3600) -> None:
         # Abort if environment explicitly disables NoAuth mode.
-        if os.environ.get('ROMI_DB_NOAUTH', 1) == 0:
+        if os.getenv('ROMI_DB_NOAUTH', '1') == '0':
             raise RuntimeError('Unable to use NoAuthSessionManager, forbidden by environment variable!')
         # Initialize base SessionManager with single‑session limit.
         super().__init__(session_timeout=session_timeout, max_concurrent_sessions=1)

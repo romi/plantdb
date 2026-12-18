@@ -43,7 +43,6 @@ from pathlib import Path
 import click
 from click_option_group import OptionGroup
 from click_option_group import optgroup
-
 from plantdb.commons.log import DEFAULT_LOG_LEVEL
 from plantdb.commons.log import LOG_LEVELS
 from plantdb.commons.log import get_logger
@@ -96,8 +95,6 @@ def load_metadata(md_path) -> dict:
                  help="Username for FSDB login.")
 @optgroup.option('-p', '--password', type=str, default=None,
                  help="Password for FSDB login.")
-@optgroup.option('--no-auth', is_flag=True, default=False,
-                 help="Use a database with automatic 'admin' user log in, for testing purposes only.")
 @optgroup.group("Logging", cls=OptionGroup)
 @optgroup.option(
     "--log-level",
@@ -106,7 +103,7 @@ def load_metadata(md_path) -> dict:
     show_default=True,
     help="Logging level.",
 )
-def main(db_path, folder, name, metadata, user, password, no_auth, log_level):
+def main(db_path, folder, name, metadata, user, password, log_level):
     """FSDB Images Import CLI
 
     A command‑line utility that imports the content of a folder as an 'images' ``Fileset`` to a new ``Scan`` dataset,
@@ -119,8 +116,9 @@ def main(db_path, folder, name, metadata, user, password, no_auth, log_level):
     logger = get_logger(os.environ.get('ROMI_APP_LOGGER', __name__))
     logger.setLevel(log_level)
 
+    no_auth = os.getenv("ROMI_DB_NOAUTH", "1") != "0"
     if not (no_auth or (user and password)):
-        raise click.UsageError("Requires using either the --no-auth flag or using both --user and --password")
+        raise click.UsageError("Authentication is required, provide both --user and --password.")
 
     # - Configure a logger from this application:
     folder_path = Path(folder).resolve()

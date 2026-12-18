@@ -42,8 +42,7 @@ class TestFSDBDummy(DummyDBTestCase):
         db.disconnect()
         cmd = ["fsdb_import_images", str(db.path()), str(copy_path),
                               "--name", "test_import_img",
-                              "--metadata", md_path,
-                              "--no-auth"]
+                              "--metadata", md_path]
         print("Calling: " + ' '.join(map(str, cmd)))
         out = subprocess.run(cmd, capture_output=True)
         rcode = out.returncode
