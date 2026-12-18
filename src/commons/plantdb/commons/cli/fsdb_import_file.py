@@ -64,8 +64,6 @@ from plantdb.commons.fsdb.core import FSDB
                  help="Username for FSDB login.")
 @optgroup.option('-p', '--password', type=str, default=None,
                  help="Password for FSDB login.")
-@optgroup.option('--no-auth', is_flag=True, default=False,
-                 help="Use a database with automatic 'admin' user log in, for testing purposes only.")
 @optgroup.group("Logging", cls=OptionGroup)
 @optgroup.option(
     "--log-level",
@@ -74,7 +72,7 @@ from plantdb.commons.fsdb.core import FSDB
     show_default=True,
     help="Logging level.",
 )
-def main(fileset_path, file_path, metadata, user, password, no_auth, log_level):
+def main(fileset_path, file_path, metadata, user, password, log_level):
     """FSDB File Import CLI
 
     A command‑line utility that imports a single file into a specified PlantDB fileset, optionally attaching
@@ -87,8 +85,9 @@ def main(fileset_path, file_path, metadata, user, password, no_auth, log_level):
     logger = get_logger(os.environ.get('ROMI_APP_LOGGER', __name__))
     logger.setLevel(log_level)
 
+    no_auth = os.getenv("ROMI_DB_NOAUTH", "1") != "0"
     if not (no_auth or (user and password)):
-        raise click.UsageError("Requires using either the --no-auth flag or using both --user and --password")
+        raise click.UsageError("Authentication is required, provide both --user and --password.")
 
     # Load metadata if a path is provided
     if metadata is not None:
