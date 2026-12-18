@@ -179,14 +179,21 @@ docker run -p 5000:5000 -v $ROMI_DB:/myapp/db -it roboticsmicrofarms/plantdb
 
 **Obviously, you have to install docker first!**
 
+### Authentication behaviour
+
+FSDB runs in **no‑authentication mode by default** (`ROMI_DB_NOAUTH=1`), so developers using the sources or running the CLI scripts locally do not need to log in.
+
+`ROMI_DB_NOAUTH` is read from the **process environment**, i.e. an exported environment variable. plantdb itself does **not** parse a `.env` file — if you want to persist it, export it instead:
+
+```bash
+export ROMI_DB_NOAUTH=0   # require authentication
+```
+
+(If you run tasks through `romitask`'s `romi_run_task`, it does load a `.env` file placed at the root of the dataset directory via `python-dotenv`, and passes those values into the task's environment.)
+
 ### Production ready
 
-If you want to set up a database for multiple users and want to **secure it by enabling authentication**, you must secure it by setting a `.env` at its root directory as follows:
-```dotenv
-ROMI_DB_NOAUTH="0"
-```
-Or set it as an environment variable if you prefer, as done in our distributed docker image.
-Any system-wide environment variable will take precedence over variables in the `.env` file.
+If you want to set up a database for multiple users and want to **secure it by enabling authentication**, set `ROMI_DB_NOAUTH=0` as an environment variable before starting the database, as done in our distributed docker image:
 
 ## Usage
 
